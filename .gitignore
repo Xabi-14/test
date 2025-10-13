@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+env/
+venv/
+.env
+*.sqlite3
+*.log
+
+# VS Code
+.vscode/
+.history/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Python packaging
+dist/
+build/
+*.egg-info/
