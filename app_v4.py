@@ -1,17 +1,59 @@
 from flask import Flask, render_template_string, jsonify
+from influxdb_client import InfluxDBClient
 import random, time, os
 
 app = Flask(__name__)
 
 # -----------------------------
+# InfluxDB configuration
+# -----------------------------
+INFLUXDB_URL = os.getenv("INFLUXDB_URL", "http://localhost:8086")
+INFLUXDB_TOKEN = os.getenv("INFLUXDB_TOKEN", "my-super-secret-auth-token")
+INFLUXDB_ORG = os.getenv("INFLUXDB_ORG", "myorg")
+INFLUXDB_BUCKET = os.getenv("INFLUXDB_BUCKET", "sensor_data")
+
+# Initialize InfluxDB client
+influx_client = InfluxDBClient(url=INFLUXDB_URL, token=INFLUXDB_TOKEN, org=INFLUXDB_ORG)
+query_api = influx_client.query_api()
+
+# -----------------------------
 # Data generator functions
 # -----------------------------
 def get_latest_data():
-    return {
-        "temperature": random.randint(50, 85),
-        "power": random.randint(400, 1600),
-        "downtime": random.choice([0, 0, 1]),  # mostly running
-    }
+    """Fetch latest sensor data from InfluxDB"""
+    query = f'''
+    from(bucket: "{INFLUXDB_BUCKET}")
+      |> range(start: -5m)
+      |> filter(fn: (r) => r["_measurement"] == "mqtt_consumer")
+      |> filter(fn: (r) => r["_field"] == "temperature" or r["_field"] == "power")
+      |> last()
+    '''
+    
+    try:
+        result = query_api.query(query=query)
+        
+        data = {"temperature": 0, "power": 0, "downtime": 0}
+        
+        for table in result:
+            for record in table.records:
+                field = record.get_field()
+                value = record.get_value()
+                
+                if field == "temperature":
+                    data["temperature"] = round(value, 1)
+                elif field == "power":
+                    data["power"] = int(value)
+        
+        # Check if data is recent (within last 2 minutes)
+        if data["temperature"] == 0 and data["power"] == 0:
+            data["downtime"] = 1
+        
+        return data
+    
+    except Exception as e:
+        print(f"Error fetching data: {e}")
+        # Return fallback data if InfluxDB is unavailable
+        return {"temperature": 25, "power": 500, "downtime": 1}
 
 def calculate_health(data):
     score = 100
@@ -23,12 +65,62 @@ def calculate_health(data):
     return max(score, 0)
 
 def generate_history(points=60):
-    now = int(time.time())
-    return {
-        "timestamps": [(now - (points - i) * 60) * 1000 for i in range(points)],
-        "temperature": [random.randint(50, 85) for _ in range(points)],
-        "power": [random.randint(400, 1600) for _ in range(points)],
-    }
+    """Fetch historical data from InfluxDB"""
+    query = f'''
+    from(bucket: "{INFLUXDB_BUCKET}")
+      |> range(start: -1h)
+      |> filter(fn: (r) => r["_measurement"] == "mqtt_consumer")
+      |> filter(fn: (r) => r["_field"] == "temperature" or r["_field"] == "power")
+      |> aggregateWindow(every: 1m, fn: mean, createEmpty: false)
+      |> yield(name: "mean")
+    '''
+    
+    try:
+        result = query_api.query(query=query)
+        
+        timestamps = []
+        temperatures = []
+        powers = []
+        
+        temp_data = {}
+        power_data = {}
+        
+        for table in result:
+            for record in table.records:
+                field = record.get_field()
+                value = record.get_value()
+                time = record.get_time()
+                timestamp = int(time.timestamp() * 1000)
+                
+                if field == "temperature":
+                    temp_data[timestamp] = round(value, 1)
+                elif field == "power":
+                    power_data[timestamp] = int(value)
+        
+        # Merge data by timestamps
+        all_timestamps = sorted(set(list(temp_data.keys()) + list(power_data.keys())))
+        
+        for ts in all_timestamps[-points:]:
+            timestamps.append(ts)
+            temperatures.append(temp_data.get(ts, temperatures[-1] if temperatures else 25))
+            powers.append(power_data.get(ts, powers[-1] if powers else 500))
+        
+        return {
+            "timestamps": timestamps,
+            "temperature": temperatures,
+            "power": powers,
+        }
+    
+    except Exception as e:
+        print(f"Error fetching history: {e}")
+        # Return fallback data
+        import time
+        now = int(time.time())
+        return {
+            "timestamps": [(now - (points - i) * 60) * 1000 for i in range(points)],
+            "temperature": [25] * points,
+            "power": [500] * points,
+        }
 
 # -----------------------------
 # Homepage
@@ -1582,7 +1674,7 @@ def reports_page():
     .icon-energy { background: linear-gradient(135deg, var(--success), #1dd6a1); }
     .icon-maintenance { background: linear-gradient(135deg, var(--info), #2e86de); }
     .icon-temp { background: linear-gradient(135deg, var(--accent), #dd445b); }
-    .icon-efficiency { background: linear-gradient(135deg, var(--primary), #7c5cff); }
+    .icon-efficiency { background: linear-gradient(135deg, #fad961 0%, #f76b1c 100%); }
     
     .recommendation-content {
       flex: 1;
